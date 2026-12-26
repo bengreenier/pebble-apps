@@ -7,7 +7,6 @@ export function parseOffer(input) {
   const { serverId, daemonPublicKeyB64, relay } = offer;
   if (offer.v !== 2 || !/^srv_[\w-]+$/.test(serverId) ||
       !/^[A-Za-z0-9+/]{43}=$/.test(daemonPublicKeyB64) ||
-      !['relay.paseo.sh:443', 'relay.paseo.sh'].includes(relay?.endpoint) ||
       relay.useTls !== true || ![undefined, 'legacy', 'protected'].includes(offer.minimumSecurityMode)) {
     throw Error('Unsupported relay');
   }
