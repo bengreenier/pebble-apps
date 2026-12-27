@@ -10,7 +10,12 @@ function isPrivateIpv4(host) {
     (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127); // the last is CGNAT, which Tailscale uses
 }
 
-// Hosts the Pebble app reaches under LocalNetwork rather than a per-domain Internet grant.
+// Hosts the Pebble app reaches under LocalNetwork rather than a per-domain Internet grant. This
+// mirrors the app's PluginNetworkPolicy, which checks every URL against exactly one permission:
+// LocalNetwork for these hosts, Internet/<host> for the rest. An Internet grant, even one with no
+// domains, never covers a local host. So a relay on the LAN or a tailnet IP can only be reached
+// with LocalNetwork, which the manifest declares as optional for that case. Plaintext ws:// is
+// allowed only for these hosts.
 function isLocalHost(host) {
   if (host.includes(':')) return host === '::1' || /^f[cd][0-9a-f]{2}:/.test(host) || /^fe[89ab][0-9a-f]:/.test(host);
   return host === 'localhost' || /\.(localhost|local|home\.arpa|internal)$/.test(host) || isPrivateIpv4(host);

@@ -24,7 +24,7 @@
       },
       {
         "name": "LocalNetwork",
-        "reason": "Connect through a Paseo relay you host on your own network",
+        "reason": "Only for a Paseo relay you host on a private or Tailscale address, or a .local name. Internet access never covers these.",
         "required": false
       }
     ],
