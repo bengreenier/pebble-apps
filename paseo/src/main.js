@@ -1,5 +1,5 @@
 import { chatDirectory, sendChat } from './chats.js';
-import { parseOffer, session } from './relay.js';
+import { DEFAULT_RELAY, isDefaultRelay, parseOffer, relayHost, session } from './relay.js';
 import { choices, indexDirectory, randomId, route, workspaces } from './workspaces.js';
 
 const KEY = 'paseo.relay.v1';
@@ -12,6 +12,7 @@ async function settings() {
 function status(config) {
   return {
     hostname: config?.hostname || '',
+    relay: config && !isDefaultRelay(config.relay) ? relayHost(config.relay) : '',
     paired: !!config,
     access: config?.access || 'auto',
     projectDefaults: config?.projectDefaults || {},
@@ -27,6 +28,16 @@ function failure(error) {
   if (error.code === 'AUTH') return 'Enter the daemon password under Options.';
   if (error.code === 'IDENTITY') return 'Daemon identity mismatch. Copy a new relay link.';
   if (error.code === 'REJECTED') return 'Paseo refused this connection. Check daemon access.';
+  if (error.relay) {
+    const grant = error.local ? 'local network access' : '“Connect to ' + error.relay + '”';
+    if (error.permission === 'denied' || error.permission === 'prompt') {
+      return 'Allow ' + grant + ' in the plugin’s Permissions, then try again.';
+    }
+    if (error.permission !== 'granted') {
+      return 'Could not reach ' + error.relay + '. Check that Paseo is running, and allow ' + grant + ' in the plugin’s Permissions.';
+    }
+    return 'Could not connect securely through ' + error.relay + '. Check that Paseo is running and Relay is enabled.';
+  }
   return 'Could not connect securely. Check that Paseo is running and Relay is enabled.';
 }
 
@@ -34,13 +45,14 @@ async function pair(message, previous) {
   let offer = previous;
   if (trim(message.link)) {
     try { offer = parseOffer(trim(message.link)); }
-    catch { return { error: 'Paste a Paseo v2 pairing link or code for relay.paseo.sh.' }; }
+    catch { return { error: 'Paste a Paseo v2 pairing link or code. Relays other than local ones need TLS.' }; }
   }
   if (!offer) return { error: 'Paste your Paseo relay link.' };
   const same = previous && previous.serverId === offer.serverId && previous.daemonPublicKeyB64 === offer.daemonPublicKeyB64;
   const config = {
     serverId: offer.serverId,
     daemonPublicKeyB64: offer.daemonPublicKeyB64,
+    relay: offer.relay || DEFAULT_RELAY,
     clientId: same ? previous.clientId : 'pebble-' + randomId(),
     password: message.password || (same ? previous.password : ''),
     provider: trim(message.provider) || DEFAULT_PROVIDER,

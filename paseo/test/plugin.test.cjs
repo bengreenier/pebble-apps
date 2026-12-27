@@ -13,10 +13,15 @@ async function fixture() {
   };
   const code = (changes = {}) => Buffer.from(JSON.stringify({ ...offer, ...changes })).toString('base64url');
   const link = 'https://app.paseo.sh/#offer=' + code();
-  const secure = new Map(), frames = [], wire = [], handlers = {}, options = {};
+  const secure = new Map(), frames = [], wire = [], urls = [], queries = [], handlers = {}, options = {};
   class Socket {
     constructor(url) {
       this.url = url;
+      urls.push(url);
+      if (options.unreachable) {
+        setImmediate(() => this.onerror?.({}));
+        return;
+      }
       const transport = this.transport = {
         send: data => setImmediate(() => this.onmessage({ data })),
         close: () => this.close(),
@@ -74,6 +79,9 @@ async function fixture() {
       registerActionHandler(h) { handlers.action = h; },
       registerConfigHandler(h) { handlers.config = h; },
       refreshSources() {},
+      get permissions() {
+        return options.permissions && { query: async name => { queries.push(name); return options.permissions; } };
+      },
     },
   });
   const config = message => new Promise(resolve => handlers.config(message, resolve));
@@ -81,7 +89,7 @@ async function fixture() {
     { action: 'send_to_agent', args: { message: task, chat_id: workspace, title: 'Login bug' } },
     { ok: resolve, error: (code, error) => resolve({ code, error }) },
   ));
-  return { options, link, code, secure, frames, wire, config, act, handlers };
+  return { options, link, code, secure, frames, wire, urls, queries, config, act, handlers };
 }
 
 test('paste, discover workspaces, start one task over protected relay, disconnect', async () => {
@@ -118,7 +126,14 @@ test('raw code, model selection and no retry after lost receipt', async () => {
 
 test('invalid offers never connect and failed replacements preserve pairing and isolate passwords', async () => {
   const { config, link, code, options, frames, secure } = await fixture();
-  for (const bad of ['bad', code({ relay: { endpoint: 'other.test', useTls: true } }), code({ v: 3 })]) {
+  const badRelays = [
+    { endpoint: 'relay.example.com/ws', useTls: true }, { endpoint: 'user@relay.example.com:443', useTls: true },
+    { endpoint: 'relay.example.com:0', useTls: true }, { endpoint: 'relay.example.com:65536', useTls: true },
+    { endpoint: 'relay.example.com:443?x=1', useTls: true }, { endpoint: '-bad.example.com:443', useTls: true },
+    { endpoint: 'relay.example.com:443', useTls: 'yes' }, { endpoint: 'relay.example.com:8080', useTls: false },
+    { endpoint: '' }, null,
+  ];
+  for (const bad of ['bad', ...badRelays.map(relay => code({ relay })), code({ v: 3 })]) {
     assert.ok((await config({ type: 'save', link: bad })).error);
   }
   assert.equal(frames.length, 0);
@@ -354,4 +369,73 @@ test('direct button recognizes a named chat and never retries an uncertain send'
   assert.match((await act(request)).error, /Check the chat before retrying/);
   assert.equal(frames.filter(f => f.message?.type === 'send_agent_message_request').length, 2);
   assert.ok(!frames.some(f => f.message?.type === 'agent.create.request'));
+});
+
+test('default relay keeps the hosted URL and legacy pairings without a stored relay still use it', async () => {
+  const { config, link, urls, secure, act } = await fixture();
+  const saved = await config({ type: 'save', link });
+  assert.equal(saved.relay, '');
+  assert.equal(urls.at(-1), 'wss://relay.paseo.sh/ws?role=client&serverId=srv_test&v=2');
+  const [[key, value]] = [...secure];
+  const legacy = JSON.parse(value);
+  delete legacy.relay;
+  secure.set(key, JSON.stringify(legacy));
+  assert.match((await act('Fix login')).text, /Login bug/);
+  assert.equal(urls.at(-1), 'wss://relay.paseo.sh/ws?role=client&serverId=srv_test&v=2');
+  assert.equal((await config({ type: 'status' })).relay, '');
+});
+
+test('self-hosted relay from any pairing link is dialed, persisted and kept on re-save', async () => {
+  const { config, code, urls, frames, act } = await fixture();
+  const relay = { endpoint: 'Relay.Example.com:8443', useTls: true };
+  const saved = await config({ type: 'save', link: 'https://paseo.example.com/#offer=' + code({ relay }), password: 'pw' });
+  assert.equal(saved.hostname, 'devbox');
+  assert.equal(saved.relay, 'relay.example.com');
+  assert.equal(urls.at(-1), 'wss://relay.example.com:8443/ws?role=client&serverId=srv_test&v=2');
+  assert.match((await act('Fix login')).text, /Login bug/);
+  assert.equal(urls.at(-1), 'wss://relay.example.com:8443/ws?role=client&serverId=srv_test&v=2');
+  await config({ type: 'save', provider: 'codex' });
+  assert.equal((await config({ type: 'status' })).relay, 'relay.example.com');
+  await act('Fix login');
+  assert.equal(urls.at(-1), 'wss://relay.example.com:8443/ws?role=client&serverId=srv_test&v=2');
+  // Moving the same daemon to another relay keeps its client ID and password.
+  const clientId = frames.find(f => f.type === 'hello').clientId;
+  await config({ type: 'save', link: code({ relay: { endpoint: 'relay.example.com:443' } }) });
+  assert.equal(urls.at(-1), 'wss://relay.example.com/ws?role=client&serverId=srv_test&v=2');
+  const hello = frames.filter(f => f.type === 'hello').at(-1);
+  assert.equal(hello.clientId, clientId);
+  assert.equal(hello.auth.password, 'pw');
+});
+
+test('plaintext relays are accepted only on the local network', async () => {
+  const { config, code, urls } = await fixture();
+  for (const [endpoint, url] of [['192.168.1.5:8080', 'ws://192.168.1.5:8080'], ['paseo.local', 'ws://paseo.local'], ['[fd00::5]:8080', 'ws://[fd00::5]:8080']]) {
+    const saved = await config({ type: 'save', link: code({ relay: { endpoint, useTls: false } }) });
+    assert.equal(saved.error, undefined, endpoint);
+    assert.equal(urls.at(-1), url + '/ws?role=client&serverId=srv_test&v=2');
+  }
+  assert.ok((await config({ type: 'save', link: code({ relay: { endpoint: 'relay.example.com:8080', useTls: false } }) })).error);
+  assert.ok((await config({ type: 'save', link: code({ relay: { endpoint: 'relay.example.com:8080' } }) })).error);
+});
+
+test('an unreachable self-hosted relay names the permission to grant and leaves the pairing alone', async () => {
+  const { config, link, code, options, queries, secure } = await fixture();
+  await config({ type: 'save', link });
+  const before = [...secure];
+  options.unreachable = true;
+  const custom = code({ relay: { endpoint: 'relay.example.com:443', useTls: true } });
+  options.permissions = 'prompt';
+  assert.equal((await config({ type: 'save', link: custom })).error, 'Allow “Connect to relay.example.com” in the plugin’s Permissions, then try again.');
+  assert.deepEqual(queries, ['Internet/relay.example.com']);
+  options.permissions = 'granted';
+  assert.match((await config({ type: 'save', link: custom })).error, /^Could not connect securely through relay\.example\.com/);
+  options.permissions = undefined;
+  assert.match((await config({ type: 'save', link: custom })).error, /^Could not reach relay\.example\.com.*allow “Connect to relay\.example\.com”/);
+  options.permissions = 'denied';
+  assert.match((await config({ type: 'save', link: code({ relay: { endpoint: '192.168.1.5:8080', useTls: false } }) })).error, /Allow local network access/);
+  assert.equal(queries.at(-1), 'LocalNetwork');
+  queries.length = 0;
+  assert.match((await config({ type: 'save', link })).error, /^Could not connect securely\. Check that Paseo/);
+  assert.deepEqual(queries, []);
+  assert.deepEqual([...secure], before);
 });

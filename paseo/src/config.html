@@ -42,7 +42,7 @@
 <body>
   <h1>Paseo</h1>
   <details id="connection" open><summary>Connection &amp; defaults</summary>
-  <p>On your computer, open Paseo’s Relay screen and copy the pairing link. Keep it private.</p>
+  <p>On your computer, open Paseo’s Relay screen and copy the pairing link. Keep it private. If your daemon uses its own relay, the first pairing asks you to allow “Connect to &lt;relay&gt;” in this plugin’s Permissions. Allow it and pair again.</p>
   <label for="link">Pairing link or code</label>
   <input type="password" id="link" autocomplete="off" placeholder="https://app.paseo.sh/#offer=…">
   <p class="hint">Say “Start a coding job to fix the login form.” Each job opens a new agent.</p>
@@ -167,7 +167,7 @@
         select.value = result.workspaceId;
         el('disconnect').hidden = el('paired').hidden = !paired;
         el('save').textContent = paired ? 'Save & check' : 'Pair';
-        el('status').textContent = paired ? 'Paired with ' + (result.hostname || 'Paseo') + (result.offline ? ' · Offline' : '') : 'Ready to pair';
+        el('status').textContent = paired ? 'Paired with ' + (result.hostname || 'Paseo') + (result.relay ? ' via ' + result.relay : '') + (result.offline ? ' · Offline' : '') : 'Ready to pair';
       } catch {
         el('status').textContent = type === 'test' ? 'Check Paseo before retrying.' : 'Could not reach the plugin. Reopen settings.';
       } finally {

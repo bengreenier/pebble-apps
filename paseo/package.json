@@ -1,7 +1,7 @@
 {
   "name": "paseo",
   "author": "Core Devices",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "scripts": {
     "test": "npm run build && node --test test/*.test.cjs",
@@ -21,6 +21,11 @@
         },
         "reason": "Connect to your computer through Paseo’s encrypted relay",
         "required": true
+      },
+      {
+        "name": "LocalNetwork",
+        "reason": "Connect through a Paseo relay you host on your own network",
+        "required": false
       }
     ],
     "plugin": {

@@ -2,6 +2,12 @@
 
 In Paseo on your computer, open Relay and copy the pairing link. In the Pebble Android app, open the Paseo plugin’s settings, paste the link or the code after `#offer=`, then tap **Pair**. If you set a daemon password, enter it under **Options** first.
 
+## Self-hosted relays
+
+If your daemon uses its own relay, the pairing link names it and the plugin connects there instead of `relay.paseo.sh`. Links from any Paseo app address work, and so does the bare code. The plugin is granted `relay.paseo.sh` at install. The first time it connects to another relay, the Pebble app refuses the connection and adds “Connect to <relay>” to the plugin’s Permissions. Turn it on and pair again. A relay on your local network (a private or Tailscale address, `.local` or `.internal`) uses the optional Local network permission instead.
+
+Relays must use TLS unless they are on the local network. The relay never sees your messages either way: the channel is end-to-end encrypted to the daemon key in the link, and the plugin checks the daemon’s identity before it sends anything. Settings show the relay host after **Paired with**.
+
 ## Continue a chat
 
 Enable the Paseo actions in Index. Try “Send a message to the Website checkout chat. Does the fix cover guest orders?” Only the question goes to the existing agent. Read its reply in Paseo. A busy agent can queue the message.
@@ -29,7 +35,7 @@ For a dedicated shortcut, open Index settings, select **Double click & hold**, e
 - For a project alone, the plugin uses a saved project default, a sole workspace, or a unique general workspace. If the only alternatives are completed workspaces named after the project in the same folder, it picks the unfinished one. Pins affect list order only. Done workspaces remain available by name.
 - Paseo keeps composer preferences on the client. The plugin uses the newest active agent’s provider, model and reasoning level in that workspace. Empty workspaces use the fallback agent (Claude by default). **Default access** starts at **Auto** for supported providers, including Claude and Codex. Tap it to switch to **Provider default**. Unsupported providers use their own defaults. Auto can still request approval. Changes apply only to new agents.
 - Read replies in Paseo. If the connection drops after submission, check Paseo before trying again.
-- The plugin uses Paseo v2 offers for `relay.paseo.sh` over TLS and requires protected end-to-end encryption. Keep the link private. **Disconnect** clears the plugin’s secure storage entry. It does not revoke copies of the link.
+- The plugin uses Paseo v2 offers and requires protected end-to-end encryption. Keep the link private. **Disconnect** clears the plugin’s secure storage entry. It does not revoke copies of the link.
 - The plugin requires Web Crypto and UTF-8 encoders in the host. Tested on Android. Pebble owns request timeouts. Its JS runtime lacks timers, so the plugin sends one handshake per connection.
 
 From this directory run `npm ci && npm test` to build the JS bundle and run tests. Package with `python3 ../scripts/pack-plugin-pbw.py .` from here or `python3 scripts/pack-plugin-pbw.py paseo` from the repository root.
