@@ -18,6 +18,7 @@ async function fixture() {
     constructor(url) {
       this.url = url;
       urls.push(url);
+      if (options.throwOnConnect) throw new Error('Connection refused');
       if (options.unreachable) {
         setImmediate(() => this.onerror?.({}));
         return;
@@ -427,6 +428,11 @@ test('an unreachable self-hosted relay names the permission to grant and leaves 
   options.permissions = 'prompt';
   assert.equal((await config({ type: 'save', link: custom })).error, 'Allow “Connect to relay.example.com” in the plugin’s Permissions, then try again.');
   assert.deepEqual(queries, ['Internet/relay.example.com']);
+  options.unreachable = false;
+  options.throwOnConnect = true;
+  assert.equal((await config({ type: 'save', link: custom })).error, 'Allow “Connect to relay.example.com” in the plugin’s Permissions, then try again.');
+  options.throwOnConnect = false;
+  options.unreachable = true;
   options.permissions = 'granted';
   assert.match((await config({ type: 'save', link: custom })).error, /^Could not connect securely through relay\.example\.com/);
   options.permissions = undefined;

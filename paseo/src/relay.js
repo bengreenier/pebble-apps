@@ -122,8 +122,13 @@ export function session(config, request) {
       }
     }
 
-    socket = new WebSocket(relayUrl(config.relay, config.serverId));
-    socket.binaryType = 'arraybuffer';
+    // A host that refuses an ungranted domain may throw here rather than fire onerror.
+    try {
+      socket = new WebSocket(relayUrl(config.relay, config.serverId));
+      socket.binaryType = 'arraybuffer';
+    } catch {
+      return fail();
+    }
     socket.onerror = fail;
     socket.onclose = fail;
     socket.onopen = async () => {
