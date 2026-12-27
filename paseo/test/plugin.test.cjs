@@ -13,11 +13,12 @@ async function fixture() {
   };
   const code = (changes = {}) => Buffer.from(JSON.stringify({ ...offer, ...changes })).toString('base64url');
   const link = 'https://app.paseo.sh/#offer=' + code();
-  const secure = new Map(), frames = [], wire = [], urls = [], queries = [], handlers = {}, options = {};
+  const secure = new Map(), frames = [], wire = [], urls = [], sockets = [], queries = [], handlers = {}, options = {};
   class Socket {
     constructor(url) {
       this.url = url;
       urls.push(url);
+      sockets.push(this);
       if (options.throwOnConnect) throw new Error('Connection refused');
       if (options.unreachable) {
         setImmediate(() => this.onerror?.({}));
@@ -81,7 +82,7 @@ async function fixture() {
       registerConfigHandler(h) { handlers.config = h; },
       refreshSources() {},
       get permissions() {
-        return options.permissions && { query: async name => { queries.push(name); return options.permissions; } };
+        return options.permissions && { query: async name => { queries.push({ name, socketClosed: !!sockets.at(-1)?.closed }); return options.permissions; } };
       },
     },
   });
@@ -133,6 +134,10 @@ test('invalid offers never connect and failed replacements preserve pairing and 
     { endpoint: 'relay.example.com:443?x=1', useTls: true }, { endpoint: '-bad.example.com:443', useTls: true },
     { endpoint: 'relay.example.com:443', useTls: 'yes' }, { endpoint: 'relay.example.com:8080', useTls: false },
     { endpoint: '' }, null,
+    // Hosts Pebble won't dial: octal-looking or short numeric forms, hex.
+    { endpoint: '010.0.0.1:80', useTls: false }, { endpoint: '010.0.0.1:443', useTls: true },
+    { endpoint: '10.1:443', useTls: true }, { endpoint: '0x7f000001:443', useTls: true },
+    { endpoint: '[::ffff:zz:1]:443', useTls: true },
   ];
   for (const bad of ['bad', ...badRelays.map(relay => code({ relay })), code({ v: 3 })]) {
     assert.ok((await config({ type: 'save', link: bad })).error);
@@ -410,13 +415,26 @@ test('self-hosted relay from any pairing link is dialed, persisted and kept on r
 
 test('plaintext relays are accepted only on the local network', async () => {
   const { config, code, urls } = await fixture();
-  for (const [endpoint, url] of [['192.168.1.5:8080', 'ws://192.168.1.5:8080'], ['paseo.local', 'ws://paseo.local'], ['[fd00::5]:8080', 'ws://[fd00::5]:8080']]) {
+  for (const [endpoint, url] of [
+    ['192.168.1.5:8080', 'ws://192.168.1.5:8080'], ['paseo.local', 'ws://paseo.local'], ['[fd00::5]:8080', 'ws://[fd00::5]:8080'],
+    ['[::ffff:192.168.1.5]:8080', 'ws://[::ffff:192.168.1.5]:8080'], ['[::ffff:c0a8:105]:8080', 'ws://[::ffff:c0a8:105]:8080'],
+  ]) {
     const saved = await config({ type: 'save', link: code({ relay: { endpoint, useTls: false } }) });
     assert.equal(saved.error, undefined, endpoint);
     assert.equal(urls.at(-1), url + '/ws?role=client&serverId=srv_test&v=2');
   }
   assert.ok((await config({ type: 'save', link: code({ relay: { endpoint: 'relay.example.com:8080', useTls: false } }) })).error);
   assert.ok((await config({ type: 'save', link: code({ relay: { endpoint: 'relay.example.com:8080' } }) })).error);
+  // Mapped public addresses are on the internet, so they still need TLS.
+  assert.ok((await config({ type: 'save', link: code({ relay: { endpoint: '[::ffff:8.8.8.8]:8080', useTls: false } }) })).error);
+});
+
+test('the offer fragment is found whatever its case', async () => {
+  const { config, code, urls } = await fixture();
+  for (const link of ['https://app.paseo.sh/#OFFER=' + code(), '#Offer=' + code(), 'OFFER=' + code()]) {
+    assert.equal((await config({ type: 'save', link })).hostname, 'devbox', link);
+  }
+  assert.equal(urls.length, 3);
 });
 
 test('an unreachable self-hosted relay names the permission to grant and leaves the pairing alone', async () => {
@@ -427,7 +445,8 @@ test('an unreachable self-hosted relay names the permission to grant and leaves 
   const custom = code({ relay: { endpoint: 'relay.example.com:443', useTls: true } });
   options.permissions = 'prompt';
   assert.equal((await config({ type: 'save', link: custom })).error, 'Allow “Connect to relay.example.com” in the plugin’s Permissions, then try again.');
-  assert.deepEqual(queries, ['Internet/relay.example.com']);
+  // The socket is shut before the permission check, so no late frame can change the outcome.
+  assert.deepEqual(queries, [{ name: 'Internet/relay.example.com', socketClosed: true }]);
   options.unreachable = false;
   options.throwOnConnect = true;
   assert.equal((await config({ type: 'save', link: custom })).error, 'Allow “Connect to relay.example.com” in the plugin’s Permissions, then try again.');
@@ -439,7 +458,7 @@ test('an unreachable self-hosted relay names the permission to grant and leaves 
   assert.match((await config({ type: 'save', link: custom })).error, /^Could not reach relay\.example\.com.*allow “Connect to relay\.example\.com”/);
   options.permissions = 'denied';
   assert.match((await config({ type: 'save', link: code({ relay: { endpoint: '192.168.1.5:8080', useTls: false } }) })).error, /Allow local network access/);
-  assert.equal(queries.at(-1), 'LocalNetwork');
+  assert.equal(queries.at(-1).name, 'LocalNetwork');
   queries.length = 0;
   assert.match((await config({ type: 'save', link })).error, /^Could not connect securely\. Check that Paseo/);
   assert.deepEqual(queries, []);

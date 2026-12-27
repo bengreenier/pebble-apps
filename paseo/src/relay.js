@@ -2,23 +2,55 @@ import { openClientSecureChannel } from '@getpaseo/relay/e2ee';
 
 export const DEFAULT_RELAY = { endpoint: 'relay.paseo.sh:443', useTls: true };
 
-function isPrivateIpv4(host) {
-  const parts = host.split('.');
-  if (parts.length !== 4 || !parts.every(p => /^\d{1,3}$/.test(p) && Number(p) <= 255)) return false;
-  const [a, b] = parts.map(Number);
-  return a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) ||
-    (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127); // the last is CGNAT, which Tailscale uses
+// How Pebble's PluginNetworkPolicy reads a host, so the plugin asks for the permission the app
+// actually checks. Every URL is checked against exactly one permission: LocalNetwork for the hosts
+// below, Internet/<host> for the rest. An Internet grant, even one with no domains, never covers a
+// local host. So a relay on the LAN or a tailnet IP can only be reached with LocalNetwork, which
+// the manifest declares as optional for that case. Plaintext ws:// is allowed only for these hosts.
+// 'local', 'internet', or null for a host the app won't dial at all.
+function reachOf(host) {
+  if (host.includes(':')) return reachOfIpv6(host);
+  if (host === 'localhost' || /\.(localhost|local|home\.arpa|internal)$/.test(host)) return 'local';
+  // A DNS name's last label is never all digits, so anything else numeric must be a plain quad.
+  if (!/(^|\.)\d+$/.test(host) && !/^0x/.test(host)) return 'internet';
+  const quad = quadOf(host);
+  return quad && reachOfIpv4(quad);
 }
 
-// Hosts the Pebble app reaches under LocalNetwork rather than a per-domain Internet grant. This
-// mirrors the app's PluginNetworkPolicy, which checks every URL against exactly one permission:
-// LocalNetwork for these hosts, Internet/<host> for the rest. An Internet grant, even one with no
-// domains, never covers a local host. So a relay on the LAN or a tailnet IP can only be reached
-// with LocalNetwork, which the manifest declares as optional for that case. Plaintext ws:// is
-// allowed only for these hosts.
+// Four 0-255 parts without leading zeros: a resolver reads 010 as octal.
+function quadOf(host) {
+  const parts = host.split('.');
+  if (parts.length !== 4 || !parts.every(p => /^(0|[1-9]\d{0,2})$/.test(p) && Number(p) <= 255)) return null;
+  return parts.map(Number);
+}
+
+function reachOfIpv4([a, b]) {
+  return a === 10 || a === 127 || a === 0 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) ||
+    (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127) // the last is CGNAT, which Tailscale uses
+    ? 'local' : 'internet';
+}
+
+function reachOfIpv6(host) {
+  const at = host.lastIndexOf('::ffff:');
+  const mapped = at === -1 ? '' : host.slice(at + 7);
+  if (mapped) {
+    if (mapped.includes('.')) {
+      const quad = quadOf(mapped);
+      return quad && reachOfIpv4(quad);
+    }
+    const words = mapped.split(':'); // ::ffff:c0a8:105
+    if (words.length !== 2 || !words.every(w => /^[0-9a-f]{1,4}$/.test(w))) return null;
+    const [high, low] = words.map(w => parseInt(w, 16));
+    return reachOfIpv4([high >> 8, high & 255, low >> 8, low & 255]);
+  }
+  if (host === '::1' || host === '::') return 'local';
+  const prefix = host.split(':')[0];
+  // Unique-local (fc00::/7) and link-local (fe80::/10).
+  return (prefix.length === 4 && /^f[cd]/.test(prefix)) || /^fe[89ab]/.test(prefix) ? 'local' : 'internet';
+}
+
 function isLocalHost(host) {
-  if (host.includes(':')) return host === '::1' || /^f[cd][0-9a-f]{2}:/.test(host) || /^fe[89ab][0-9a-f]:/.test(host);
-  return host === 'localhost' || /\.(localhost|local|home\.arpa|internal)$/.test(host) || isPrivateIpv4(host);
+  return reachOf(host) === 'local';
 }
 
 /** Lowercase host of a canonical `host:port` endpoint, without IPv6 brackets. */
@@ -45,12 +77,13 @@ function parseRelay(relay) {
   const useTls = relay.useTls ?? port === 443;
   if (port < 1 || port > 65535) return null;
   const parsed = { endpoint: host + ':' + port, useTls };
-  if (!useTls && !isLocalHost(relayHost(parsed))) return null;
+  const reach = reachOf(relayHost(parsed));
+  if (!reach || (!useTls && reach !== 'local')) return null;
   return parsed;
 }
 
 export function parseOffer(input) {
-  const fragment = input.indexOf('#offer=');
+  const fragment = input.toLowerCase().indexOf('#offer=');
   const code = fragment !== -1 ? input.slice(fragment + 7) : input.replace(/^offer=/i, '');
   if (!/^[\w+/-]+={0,2}$/.test(code) || code.length > 4096) throw Error('Invalid code');
   const offer = JSON.parse(atob(code.replace(/-/g, '+').replace(/_/g, '/')));
@@ -98,7 +131,10 @@ export function session(config, request) {
     function fail() {
       if (done || failing) return;
       if (isDefaultRelay(config.relay)) return finish('CONNECTION');
+      // Stop the socket and ignore late frames now, so the outcome stays CONNECTION while the
+      // permission check runs. Pebble owns the deadline if that check never answers.
       failing = true;
+      socket?.close();
       const host = relayHost(config.relay);
       const details = permission => ({ relay: host, local: isLocalHost(host), permission });
       permissionState(config.relay).then(
@@ -107,7 +143,7 @@ export function session(config, request) {
       );
     }
     function receive(data) {
-      if (done || typeof data !== 'string') return;
+      if (done || failing || typeof data !== 'string') return;
       let frame;
       try { frame = JSON.parse(data); } catch { return; }
       const message = frame?.type === 'session' ? frame.message : frame;
